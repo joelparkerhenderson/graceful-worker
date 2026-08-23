@@ -1,0 +1,34 @@
+[package]
+name = "graceful-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Cooperative shutdown and a retry backoff that sleeps in slices, so a long wait never delays noticing SIGTERM."
+repository = "https://github.com/joelparkerhenderson/graceful-worker"
+documentation = "https://docs.rs/graceful-worker"
+readme = "README.md"
+keywords = ["shutdown", "backoff", "retry", "sigterm", "graceful"]
+categories = ["asynchronous", "network-programming"]
+include = ["src/**/*", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "signal", "time"] }
+tokio-util = { version = "0.7", default-features = false }
+tracing = { version = "0.1", optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "macros", "signal", "time", "sync", "test-util"] }
+
+[features]
+default = ["tracing"]
+tracing = ["dep:tracing"]
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
