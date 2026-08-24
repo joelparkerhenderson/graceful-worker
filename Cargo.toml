@@ -1,6 +1,6 @@
 [package]
 name = "graceful-worker"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
@@ -13,7 +13,7 @@ categories = ["asynchronous", "network-programming"]
 include = ["src/**/*", "README.md", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
-tokio = { version = "1", default-features = false, features = ["rt", "signal", "time"] }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "signal", "time"] }
 tokio-util = { version = "0.7", default-features = false }
 tracing = { version = "0.1", optional = true }
 
