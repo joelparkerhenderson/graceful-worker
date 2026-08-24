@@ -17,13 +17,13 @@
 //!    asks loops to stop at their next opportunity rather than cancelling
 //!    whatever is running.
 //!
-//! 2. **A long retry wait must not outlast the grace period.** This is the
-//!    part other backoff crates get wrong. `backoff`, `backon` and
-//!    `exponential-backoff` all sleep monolithically, so a fifteen-minute
-//!    backoff means `SIGTERM` is noticed up to fifteen minutes later — long
-//!    after `SIGKILL`. [`Backoff::wait`] sleeps in bounded slices against a
-//!    [`Watcher`], so the wait is interruptible at every slice boundary no
-//!    matter how long the total delay is.
+//! 2. **A long retry wait must not outlast the grace period.**
+//!    `backoff`, `backon` and `exponential-backoff` compute a schedule and
+//!    sleep it; none takes a shutdown signal, so a worker has to wrap every
+//!    wait in its own `select!` and get that right at each call site.
+//!    [`Backoff::wait`] takes a [`Watcher`] and returns `false` when a stop
+//!    arrived mid-wait, so a fifteen-minute backoff is abandoned the moment
+//!    `SIGTERM` lands rather than fifteen minutes later.
 //!
 //! # The loop
 //!
@@ -62,9 +62,14 @@
 //! happened to go out of scope.
 //!
 //! **The schedule is configurable and the defaults are not a
-//! recommendation.** Five seconds, doubling to fifteen minutes, sliced at a
-//! minute. What matters for a given system is the relationship between the
-//! slice and the platform's grace period, and only the caller knows either.
+//! recommendation.** Five seconds, doubling to fifteen minutes. What
+//! matters for a given system is the ceiling against the platform's grace
+//! period, and only the caller knows either.
+//!
+//! **Slicing is a knob, not the mechanism.** [`Backoff::wait`] sleeps in
+//! slices, but that is not what makes it interruptible — each slice is a
+//! `select!` against the cancellation token, so an unsliced sleep would be
+//! just as responsive. See the [`backoff`] module documentation.
 //!
 //! # Features
 //!

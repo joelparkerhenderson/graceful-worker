@@ -1,19 +1,15 @@
-//! How long a failing operation waits before trying again — and why it
-//! sleeps in slices.
+//! How long a failing operation waits before trying again — and how a
+//! stop cuts the wait short.
 //!
-//! # The part other backoff crates do not do
+//! # What this adds over the other backoff crates
 //!
-//! A backoff with a long ceiling and a process that must stop promptly are
-//! in direct tension. `backoff`, `backon` and `exponential-backoff` all
-//! sleep monolithically: a fifteen-minute wait is one fifteen-minute
-//! `sleep`, and a `SIGTERM` arriving one second into it is noticed fifteen
-//! minutes later — long after the platform has given up waiting and sent
-//! `SIGKILL`.
+//! `backoff`, `backon` and `exponential-backoff` compute a schedule and
+//! sleep it. None of them takes a shutdown signal, so a worker that must
+//! stop promptly has to wrap every wait in its own `select!` against
+//! whatever it uses for cancellation, and get that right at each call site.
 //!
-//! [`Backoff::wait`] takes a [`Watcher`] and sleeps in bounded slices, so
-//! the wait is interruptible at every slice boundary regardless of how long
-//! the total delay is. A fifteen-minute backoff and a thirty-second grace
-//! period stop being incompatible.
+//! [`Backoff::wait`] takes a [`Watcher`] and returns `false` when a stop
+//! arrived mid-wait, so the loop reads:
 //!
 //! ```
 //! # #[tokio::main(flavor = "current_thread")]
@@ -35,12 +31,33 @@
 //! # }
 //! ```
 //!
+//! # On slicing, honestly
+//!
+//! [`Backoff::wait`] sleeps the delay in bounded slices ([`with_slice`]).
+//! **That is not what makes the wait interruptible.** Each slice is a
+//! [`Watcher::sleep`], which is a `select!` against the cancellation token
+//! and so returns the moment a stop arrives — a single unsliced sleep would
+//! be exactly as responsive.
+//!
+//! Slicing therefore buys nothing for shutdown latency here, and an earlier
+//! version of this documentation claimed otherwise. It is kept because it
+//! bounds the granularity of the wait for anyone who wants that — a
+//! progress tick, a slice-boundary check of some other condition — and
+//! because [`Duration::ZERO`] disables it. If you have no such need, leave
+//! it alone: the default costs one extra timer per minute of waiting.
+//!
+//! The integration with [`Watcher`] is the reason to use this crate. The
+//! slicing is a knob.
+//!
+//! [`with_slice`]: Backoff::with_slice
+//! [`Watcher::sleep`]: crate::Watcher::sleep
+//!
 //! # Why any of this is configurable
 //!
 //! The defaults are a working set, not a recommendation: five seconds,
 //! doubling to a fifteen-minute ceiling, sliced at a minute. What matters
-//! for a given system is the relationship between the ceiling and the
-//! platform's grace period, and only the caller knows either.
+//! for a given system is the ceiling and the platform's grace period, and
+//! only the caller knows either.
 
 use std::time::Duration;
 
@@ -516,6 +533,38 @@ mod tests {
             elapsed < Duration::from_secs(30),
             "a stop must be noticed within a slice, not after the whole \
              delay; took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slicing_is_not_what_makes_the_wait_interruptible() {
+        // The corrected claim, as a test. With slicing switched off
+        // entirely the wait is a single 15-minute sleep, and a stop still
+        // ends it at once -- because `Watcher::sleep` is a `select!`
+        // against the token, not because the sleep was chopped up.
+        let shutdown = Shutdown::new();
+        let watcher = shutdown.watcher();
+        let mut backoff = Backoff::new().with_slice(Duration::ZERO);
+        for _ in 0..20 {
+            backoff.failed();
+        }
+        assert_eq!(backoff.delay(), DEFAULT_MAX_DELAY);
+        assert_eq!(
+            backoff.sleep_slice(DEFAULT_MAX_DELAY),
+            DEFAULT_MAX_DELAY,
+            "one unsliced sleep"
+        );
+
+        let started = tokio::time::Instant::now();
+        let waiting = tokio::spawn(async move { backoff.wait(&watcher).await });
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        shutdown.stop();
+
+        assert!(!waiting.await.expect("the waiting task"));
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "an unsliced wait is abandoned just as promptly; took {:?}",
+            started.elapsed()
         );
     }
 

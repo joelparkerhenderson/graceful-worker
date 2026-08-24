@@ -1,7 +1,7 @@
 # graceful-worker
 
-Cooperative shutdown, and a retry backoff that **sleeps in slices** so a long
-wait never delays noticing `SIGTERM`.
+Cooperative shutdown, and a retry backoff that **knows about it** — so a
+fifteen-minute wait is abandoned the moment `SIGTERM` lands.
 
 ```rust
 use graceful_worker::{Backoff, Shutdown};
@@ -43,16 +43,15 @@ their next opportunity rather than cancelling whatever is running.
 **A long retry wait must not outlast the grace period.** This is the part
 other backoff crates get wrong.
 
-## The slicing
+## What this adds over the other backoff crates
 
-`backoff`, `backon` and `exponential-backoff` all sleep monolithically. A
-fifteen-minute backoff is one fifteen-minute `sleep`, and a `SIGTERM` arriving
-one second into it is noticed fifteen minutes later — long after the platform
-gave up waiting and sent `SIGKILL`. The process dies mid-message, which is the
-exact outcome cooperative shutdown existed to prevent.
+`backoff`, `backon` and `exponential-backoff` compute a schedule and sleep
+it. None of them takes a shutdown signal, so a worker that must stop promptly
+has to wrap every wait in its own `select!` against whatever it uses for
+cancellation — and get that right at each call site.
 
-`Backoff::wait` takes a `Watcher` and sleeps in bounded slices, so the wait is
-interruptible at every slice boundary regardless of the total delay:
+`Backoff::wait` takes a `Watcher` and returns `false` when a stop arrived
+mid-wait:
 
 ```rust
 use std::time::Duration;
@@ -71,15 +70,25 @@ assert!(!backoff.wait(&watcher).await);
 # }
 ```
 
-The slice is the worst case for how long a stop goes unnoticed during a wait,
-so set it comfortably shorter than your platform's grace period.
+## On slicing, honestly
+
+`Backoff::wait` sleeps the delay in bounded slices, and **that is not what
+makes it interruptible.** Each slice is a `Watcher::sleep`, which is a
+`select!` against the cancellation token and returns the moment a stop
+arrives — a single unsliced sleep would be exactly as responsive.
+
+Slicing buys nothing for shutdown latency, and version 0.1.0 and 0.1.1 of
+this README claimed otherwise. It is kept as a knob (`with_slice`, or
+`Duration::ZERO` to disable) because it bounds the granularity of the wait
+for anyone who wants that. If you have no such need, leave it alone.
+
+The integration with `Watcher` is the reason to use this crate.
 
 ## Configuring the schedule
 
-The defaults — five seconds, doubling to a fifteen-minute ceiling, sliced at a
-minute — are a working set, not a recommendation. What matters for a given
-system is the relationship between the slice and the grace period, and only
-you know either.
+The defaults — five seconds, doubling to a fifteen-minute ceiling — are a
+working set, not a recommendation. What matters for a given system is the
+ceiling against your platform's grace period, and only you know either.
 
 ```rust
 use std::time::Duration;
